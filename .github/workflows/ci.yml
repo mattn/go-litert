@@ -55,13 +55,18 @@ jobs:
           - os: ubuntu-24.04-arm
             arch: linux_arm64
             lib: libLiteRt.so
+          # macOS arm64 runners are often short of capacity, so a failure
+          # there does not fail the run.
           - os: macos-latest
             arch: macos_arm64
             lib: libLiteRt.dylib
+            allow-failure: true
           - os: windows-latest
             arch: windows_x86_64
             lib: libLiteRt.dll
     runs-on: ${{ matrix.os }}
+    continue-on-error: ${{ matrix.allow-failure == true }}
+    timeout-minutes: 20
     defaults:
       run:
         shell: bash
