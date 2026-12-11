@@ -1,10 +1,5 @@
 package litert
 
-/*
-#include "litert.go.h"
-*/
-import "C"
-
 import (
 	"fmt"
 	"runtime"
@@ -13,17 +8,15 @@ import (
 
 // Model is a LiteRtModel loaded from a .tflite flatbuffer.
 type Model struct {
-	m    C.LiteRtModel
+	m    uintptr
 	data unsafe.Pointer // C copy of the model buffer, if any
 	env  *Environment
 }
 
 // NewModelFromFile loads a model from a .tflite file.
 func NewModelFromFile(env *Environment, path string) (*Model, error) {
-	cpath := C.CString(path)
-	defer C.free(unsafe.Pointer(cpath))
-	var m C.LiteRtModel
-	if err := check("LiteRtCreateModelFromFile", C.LiteRtCreateModelFromFile(env.e, cpath, &m)); err != nil {
+	var m uintptr
+	if err := fnCreateModelFromFile.status(env.e, uintptr(unsafe.Pointer(cstring(path))), uintptr(unsafe.Pointer(&m))); err != nil {
 		return nil, err
 	}
 	return newModel(m, nil, env), nil
@@ -35,18 +28,22 @@ func NewModel(env *Environment, data []byte) (*Model, error) {
 	if len(data) == 0 {
 		return nil, &Error{Op: "LiteRtCreateModelFromBuffer", Status: StatusErrorInvalidArgument}
 	}
-	// The runtime keeps referencing the buffer while the model is alive.
-	// Flatbuffers need it suitably aligned, which malloc guarantees.
-	buf := C.CBytes(data)
-	var m C.LiteRtModel
-	if err := check("LiteRtCreateModelFromBuffer", C.LiteRtCreateModelFromBuffer(env.e, buf, C.size_t(len(data)), &m)); err != nil {
-		C.free(buf)
+	// The runtime keeps referencing the buffer while the model is alive, so
+	// it lives in C memory. malloc also aligns it suitably for flatbuffers.
+	buf := cmalloc(len(data))
+	if buf == nil {
+		return nil, &Error{Op: "malloc", Status: StatusErrorMemoryAllocationFailure}
+	}
+	copy(unsafe.Slice((*byte)(buf), len(data)), data)
+	var m uintptr
+	if err := fnCreateModelFromBuffer.status(env.e, uintptr(buf), uintptr(len(data)), uintptr(unsafe.Pointer(&m))); err != nil {
+		cfree(buf)
 		return nil, err
 	}
 	return newModel(m, buf, env), nil
 }
 
-func newModel(m C.LiteRtModel, data unsafe.Pointer, env *Environment) *Model {
+func newModel(m uintptr, data unsafe.Pointer, env *Environment) *Model {
 	model := &Model{m: m, data: data, env: env}
 	runtime.SetFinalizer(model, (*Model).Close)
 	return model
@@ -54,13 +51,13 @@ func newModel(m C.LiteRtModel, data unsafe.Pointer, env *Environment) *Model {
 
 // Close destroys the Model.
 func (m *Model) Close() {
-	if m == nil || m.m == nil {
+	if m == nil || m.m == 0 {
 		return
 	}
-	C.LiteRtDestroyModel(m.m)
-	m.m = nil
+	fnDestroyModel.call(m.m)
+	m.m = 0
 	if m.data != nil {
-		C.free(m.data)
+		cfree(m.data)
 		m.data = nil
 	}
 	runtime.SetFinalizer(m, nil)
@@ -68,8 +65,8 @@ func (m *Model) Close() {
 
 // NumSignatures returns the number of signatures of the model.
 func (m *Model) NumSignatures() (int, error) {
-	var n C.LiteRtParamIndex
-	if err := check("LiteRtGetNumModelSignatures", C.LiteRtGetNumModelSignatures(m.m, &n)); err != nil {
+	var n uintptr
+	if err := fnGetNumModelSignatures.status(m.m, uintptr(unsafe.Pointer(&n))); err != nil {
 		return 0, err
 	}
 	return int(n), nil
@@ -77,11 +74,13 @@ func (m *Model) NumSignatures() (int, error) {
 
 // Signature returns the i-th signature of the model.
 func (m *Model) Signature(i int) (*Signature, error) {
-	var s C.LiteRtSignature
-	if err := check("LiteRtGetModelSignature", C.LiteRtGetModelSignature(m.m, C.LiteRtParamIndex(i), &s)); err != nil {
+	var s uintptr
+	if err := fnGetModelSignature.status(m.m, uintptr(i), uintptr(unsafe.Pointer(&s))); err != nil {
 		return nil, err
 	}
-	return newSignature(m, i, s)
+	sig, err := newSignature(i, s)
+	runtime.KeepAlive(m)
+	return sig, err
 }
 
 // Signatures returns all signatures of the model. LiteRT adds a default
@@ -117,14 +116,14 @@ func (m *Model) SignatureIndex(key string) (int, error) {
 
 // Metadata returns the model metadata stored under key.
 func (m *Model) Metadata(key string) ([]byte, error) {
-	ckey := C.CString(key)
-	defer C.free(unsafe.Pointer(ckey))
-	var p unsafe.Pointer
-	var n C.size_t
-	if err := check("LiteRtGetModelMetadata", C.LiteRtGetModelMetadata(m.m, ckey, &p, &n)); err != nil {
+	var p *byte
+	var n uintptr
+	if err := fnGetModelMetadata.status(m.m, uintptr(unsafe.Pointer(cstring(key))), uintptr(unsafe.Pointer(&p)), uintptr(unsafe.Pointer(&n))); err != nil {
 		return nil, err
 	}
-	return C.GoBytes(p, C.int(n)), nil
+	b := append([]byte(nil), unsafe.Slice(p, n)...)
+	runtime.KeepAlive(m)
+	return b, nil
 }
 
 // Signature describes a model signature: an entry point with named inputs
@@ -152,81 +151,72 @@ type Quantization struct {
 	ZeroPoint int64
 }
 
-func newSignature(m *Model, index int, s C.LiteRtSignature) (*Signature, error) {
-	var ckey *C.char
-	if err := check("LiteRtGetSignatureKey", C.LiteRtGetSignatureKey(s, &ckey)); err != nil {
+func newSignature(index int, s uintptr) (*Signature, error) {
+	var key *byte
+	if err := fnGetSignatureKey.status(s, uintptr(unsafe.Pointer(&key))); err != nil {
 		return nil, err
 	}
-	sig := &Signature{Index: index, Key: C.GoString(ckey)}
+	sig := &Signature{Index: index, Key: gostring(key)}
 
-	var nin, nout C.LiteRtParamIndex
-	if err := check("LiteRtGetNumSignatureInputs", C.LiteRtGetNumSignatureInputs(s, &nin)); err != nil {
+	var err error
+	if sig.Inputs, err = signatureTensors(s, fnGetNumSignatureInputs, fnGetSignatureInputName, fnGetSignatureInputTensor); err != nil {
 		return nil, err
 	}
-	for i := C.LiteRtParamIndex(0); i < nin; i++ {
-		var name *C.char
-		if err := check("LiteRtGetSignatureInputName", C.LiteRtGetSignatureInputName(s, i, &name)); err != nil {
-			return nil, err
-		}
-		var t C.LiteRtTensor
-		if err := check("LiteRtGetSignatureInputTensorByIndex", C.LiteRtGetSignatureInputTensorByIndex(s, i, &t)); err != nil {
-			return nil, err
-		}
-		info, err := tensorInfo(C.GoString(name), t)
-		if err != nil {
-			return nil, err
-		}
-		sig.Inputs = append(sig.Inputs, info)
-	}
-
-	if err := check("LiteRtGetNumSignatureOutputs", C.LiteRtGetNumSignatureOutputs(s, &nout)); err != nil {
+	if sig.Outputs, err = signatureTensors(s, fnGetNumSignatureOutputs, fnGetSignatureOutputName, fnGetSignatureOutputTensor); err != nil {
 		return nil, err
 	}
-	for i := C.LiteRtParamIndex(0); i < nout; i++ {
-		var name *C.char
-		if err := check("LiteRtGetSignatureOutputName", C.LiteRtGetSignatureOutputName(s, i, &name)); err != nil {
-			return nil, err
-		}
-		var t C.LiteRtTensor
-		if err := check("LiteRtGetSignatureOutputTensorByIndex", C.LiteRtGetSignatureOutputTensorByIndex(s, i, &t)); err != nil {
-			return nil, err
-		}
-		info, err := tensorInfo(C.GoString(name), t)
-		if err != nil {
-			return nil, err
-		}
-		sig.Outputs = append(sig.Outputs, info)
-	}
-	runtime.KeepAlive(m)
 	return sig, nil
 }
 
-func tensorInfo(name string, t C.LiteRtTensor) (TensorInfo, error) {
+func signatureTensors(s uintptr, numFn, nameFn, tensorFn *cfunc) ([]TensorInfo, error) {
+	var n uintptr
+	if err := numFn.status(s, uintptr(unsafe.Pointer(&n))); err != nil {
+		return nil, err
+	}
+	infos := make([]TensorInfo, n)
+	for i := range infos {
+		var name *byte
+		if err := nameFn.status(s, uintptr(i), uintptr(unsafe.Pointer(&name))); err != nil {
+			return nil, err
+		}
+		var t uintptr
+		if err := tensorFn.status(s, uintptr(i), uintptr(unsafe.Pointer(&t))); err != nil {
+			return nil, err
+		}
+		info, err := tensorInfo(gostring(name), t)
+		if err != nil {
+			return nil, err
+		}
+		infos[i] = info
+	}
+	return infos, nil
+}
+
+func tensorInfo(name string, t uintptr) (TensorInfo, error) {
 	info := TensorInfo{Name: name}
-	var id C.LiteRtTensorTypeId
-	if err := check("LiteRtGetTensorTypeId", C.LiteRtGetTensorTypeId(t, &id)); err != nil {
+	var id int32
+	if err := fnGetTensorTypeId.status(t, uintptr(unsafe.Pointer(&id))); err != nil {
 		return info, err
 	}
-	switch id {
-	case C.kLiteRtRankedTensorType:
-		var rt C.LiteRtRankedTensorType
-		if err := check("LiteRtGetRankedTensorType", C.LiteRtGetRankedTensorType(t, &rt)); err != nil {
+	if id == cRankedTensorTypeID {
+		var rt cRankedTensorType
+		if err := fnGetRankedTensorType.status(t, uintptr(unsafe.Pointer(&rt))); err != nil {
 			return info, err
 		}
 		info.Type = tensorTypeFromC(&rt)
-	default:
-		var ut C.LiteRtUnrankedTensorType
-		if err := check("LiteRtGetUnrankedTensorType", C.LiteRtGetUnrankedTensorType(t, &ut)); err != nil {
+	} else {
+		var ut cUnrankedTensorType
+		if err := fnGetUnrankedTensorType.status(t, uintptr(unsafe.Pointer(&ut))); err != nil {
 			return info, err
 		}
-		info.Type = TensorType{ElementType: ElementType(ut.element_type)}
+		info.Type = TensorType{ElementType: ElementType(ut.elementType)}
 	}
 
-	var q C.LiteRtQuantizationTypeId
-	if C.LiteRtGetQuantizationTypeId(t, &q) == C.kLiteRtStatusOk && q == C.kLiteRtQuantizationPerTensor {
-		var pt C.LiteRtQuantizationPerTensor
-		if C.LiteRtGetPerTensorQuantization(t, &pt) == C.kLiteRtStatusOk {
-			info.Quantization = &Quantization{Scale: float32(pt.scale), ZeroPoint: int64(pt.zero_point)}
+	var q int32
+	if fnGetQuantizationTypeId.status(t, uintptr(unsafe.Pointer(&q))) == nil && q == cQuantizationPerTensor_ {
+		var pt cQuantizationPerTensor
+		if fnGetPerTensorQuantization.status(t, uintptr(unsafe.Pointer(&pt))) == nil {
+			info.Quantization = &Quantization{Scale: pt.scale, ZeroPoint: pt.zeroPoint}
 		}
 	}
 	return info, nil

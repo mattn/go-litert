@@ -1,10 +1,5 @@
 package litert
 
-/*
-#include "litert.go.h"
-*/
-import "C"
-
 import (
 	"fmt"
 	"runtime"
@@ -15,14 +10,17 @@ import (
 
 // Options holds the compilation options of a CompiledModel.
 type Options struct {
-	o C.LiteRtOptions
+	o uintptr
 }
 
 // NewOptions creates new compilation options. By default the model runs on
-// the CPU.
+// the CPU. It loads the LiteRT runtime if it is not loaded yet.
 func NewOptions() (*Options, error) {
-	var o C.LiteRtOptions
-	if err := check("LiteRtCreateOptions", C.LiteRtCreateOptions(&o)); err != nil {
+	if err := ensureLoaded(); err != nil {
+		return nil, err
+	}
+	var o uintptr
+	if err := fnCreateOptions.status(uintptr(unsafe.Pointer(&o))); err != nil {
 		return nil, err
 	}
 	opts := &Options{o: o}
@@ -32,24 +30,23 @@ func NewOptions() (*Options, error) {
 
 // Close destroys the Options.
 func (o *Options) Close() {
-	if o == nil || o.o == nil {
+	if o == nil || o.o == 0 {
 		return
 	}
-	C.LiteRtDestroyOptions(o.o)
-	o.o = nil
+	fnDestroyOptions.call(o.o)
+	o.o = 0
 	runtime.SetFinalizer(o, nil)
 }
 
 // SetHardwareAccelerators sets the accelerators the model may run on.
 func (o *Options) SetHardwareAccelerators(a Accelerator) error {
-	return check("LiteRtSetOptionsHardwareAccelerators",
-		C.LiteRtSetOptionsHardwareAccelerators(o.o, C.LiteRtHwAcceleratorSet(a)))
+	return fnSetOptionsHWAccelerators.status(o.o, uintptr(a))
 }
 
 // HardwareAccelerators returns the accelerators the model may run on.
 func (o *Options) HardwareAccelerators() (Accelerator, error) {
-	var a C.LiteRtHwAcceleratorSet
-	if err := check("LiteRtGetOptionsHardwareAccelerators", C.LiteRtGetOptionsHardwareAccelerators(o.o, &a)); err != nil {
+	var a int32
+	if err := fnGetOptionsHWAccelerators.status(o.o, uintptr(unsafe.Pointer(&a))); err != nil {
 		return 0, err
 	}
 	return Accelerator(a), nil
@@ -60,16 +57,21 @@ func (o *Options) HardwareAccelerators() (Accelerator, error) {
 // and payload is its TOML encoded configuration. Prefer the typed helpers
 // such as SetCPUOptions when one exists.
 func (o *Options) AddOpaqueOptions(identifier, payload string) error {
-	cid := C.CString(identifier)
-	defer C.free(unsafe.Pointer(cid))
-	cpayload := C.CString(payload)
-	defer C.free(unsafe.Pointer(cpayload))
-	var oo C.LiteRtOpaqueOptions
-	if err := check("LiteRtCreateOpaqueOptions", C.litert_create_string_opaque_options(cid, cpayload, &oo)); err != nil {
+	// The payload is owned by the runtime, which releases it with free.
+	p := cmalloc(len(payload) + 1)
+	if p == nil {
+		return &Error{Op: "malloc", Status: StatusErrorMemoryAllocationFailure}
+	}
+	b := unsafe.Slice((*byte)(p), len(payload)+1)
+	copy(b, payload)
+	b[len(payload)] = 0
+	var oo uintptr
+	if err := fnCreateOpaqueOptions.status(uintptr(unsafe.Pointer(cstring(identifier))), uintptr(p), libcFree, uintptr(unsafe.Pointer(&oo))); err != nil {
+		cfree(p)
 		return err
 	}
-	if err := check("LiteRtAddOpaqueOptions", C.LiteRtAddOpaqueOptions(o.o, oo)); err != nil {
-		C.LiteRtDestroyOpaqueOptions(oo)
+	if err := fnAddOpaqueOptions.status(o.o, oo); err != nil {
+		fnDestroyOpaqueOptions.call(oo)
 		return err
 	}
 	return nil

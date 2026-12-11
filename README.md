@@ -8,6 +8,11 @@ runs `.tflite` models on the CPU, GPU or NPU through one interface. For the
 old `TfLiteInterpreter` API, see
 [go-tflite](https://github.com/mattn/go-tflite).
 
+go-litert does not use cgo. It loads `libLiteRt` at run time with
+[purego](https://github.com/ebitengine/purego), so it builds with
+`CGO_ENABLED=0`, needs no C compiler nor LiteRT headers, and cross-compiles
+with `GOOS`/`GOARCH` alone.
+
 ## Usage
 
 ```go
@@ -56,44 +61,45 @@ See [`_example`](_example) for complete programs.
 
 ## Installation
 
-go-litert needs the LiteRT C headers and the prebuilt `libLiteRt` shared
-library. `scripts/install-litert.sh` downloads the nightly prebuilt archive
-(about 500MB) and installs only what is needed:
+```
+$ go get github.com/mattn/go-litert
+```
+
+At run time go-litert needs the prebuilt LiteRT runtime library:
+`libLiteRt.so` (Linux), `libLiteRt.dylib` (macOS) or `libLiteRt.dll`
+(Windows). It is searched in this order:
+
+1. the path given to `litert.Load`, if called before anything else
+2. the path in the `LITERT_LIBRARY` environment variable
+3. the system library search path (`LD_LIBRARY_PATH`, `DYLD_LIBRARY_PATH`,
+   `PATH` on Windows, ...)
+4. the directory of the executable
+
+`scripts/install-litert.sh` downloads the nightly prebuilt archive (about
+500MB) and installs the library and the C headers:
 
 ```
 $ sudo scripts/install-litert.sh /usr/local
+$ sudo ldconfig
 ```
 
-This installs `include/litert/c/*.h`, `include/litert/build_common/build_config.h`
-and `lib/libLiteRt.so` (`libLiteRt.dylib` on macOS). To reuse an archive you
-already have, set `LITERT_ZIP=/path/to/litert_prebuilts.zip`.
+To reuse an archive you already have, set
+`LITERT_ZIP=/path/to/litert_prebuilts.zip`. On Windows (MSYS2 or Git Bash) the
+script picks `windows_x86_64` or `windows_arm64`; you can also just put
+`libLiteRt.dll` next to your executable.
 
-If you install into another prefix, tell cgo where it is:
+Supported platforms are those of both LiteRT prebuilts and purego:
+Linux, macOS and Windows on amd64 and arm64. Android and iOS work too, but
+purego requires `CGO_ENABLED=1` there.
 
-```
-$ export CGO_CFLAGS=-I$HOME/litert/include
-$ export CGO_LDFLAGS="-L$HOME/litert/lib -Wl,-rpath,$HOME/litert/lib"
-```
+### Checking the ABI
 
-### Windows
-
-The Windows archive ships `libLiteRt.dll` without an import library. That is
-fine for cgo: MinGW links against the DLL directly. With MSYS2 (UCRT64) gcc
-and Go for Windows:
+The C structures and enum values used by go-litert are mirrored in Go. To
+check them against the LiteRT headers (this needs cgo):
 
 ```
-$ scripts/install-litert.sh /c/litert
+$ CGO_CFLAGS=-I/usr/local/include go test -tags litert_abicheck -run ABI .
 ```
-
-```bat
-set CGO_ENABLED=1
-set CGO_CFLAGS=-IC:\litert\include
-set CGO_LDFLAGS=-LC:\litert\lib
-set PATH=C:\litert\lib;%PATH%
-go test .
-```
-
-`libLiteRt.dll` must be on `PATH` or next to the executable at run time.
 
 ### GPU and NPU
 

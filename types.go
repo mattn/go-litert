@@ -1,40 +1,32 @@
 package litert
 
-/*
-#include "litert.go.h"
-*/
-import "C"
-
-import (
-	"fmt"
-	"unsafe"
-)
+import "fmt"
 
 // ElementType is the element type of a tensor.
 type ElementType int
 
 // Element types.
 const (
-	ElementTypeNone       ElementType = C.kLiteRtElementTypeNone
-	ElementTypeBool       ElementType = C.kLiteRtElementTypeBool
-	ElementTypeInt2       ElementType = C.kLiteRtElementTypeInt2
-	ElementTypeInt4       ElementType = C.kLiteRtElementTypeInt4
-	ElementTypeInt8       ElementType = C.kLiteRtElementTypeInt8
-	ElementTypeInt16      ElementType = C.kLiteRtElementTypeInt16
-	ElementTypeInt32      ElementType = C.kLiteRtElementTypeInt32
-	ElementTypeInt64      ElementType = C.kLiteRtElementTypeInt64
-	ElementTypeUInt4      ElementType = C.kLiteRtElementTypeUInt4
-	ElementTypeUInt8      ElementType = C.kLiteRtElementTypeUInt8
-	ElementTypeUInt16     ElementType = C.kLiteRtElementTypeUInt16
-	ElementTypeUInt32     ElementType = C.kLiteRtElementTypeUInt32
-	ElementTypeUInt64     ElementType = C.kLiteRtElementTypeUInt64
-	ElementTypeFloat16    ElementType = C.kLiteRtElementTypeFloat16
-	ElementTypeBFloat16   ElementType = C.kLiteRtElementTypeBFloat16
-	ElementTypeFloat32    ElementType = C.kLiteRtElementTypeFloat32
-	ElementTypeFloat64    ElementType = C.kLiteRtElementTypeFloat64
-	ElementTypeComplex64  ElementType = C.kLiteRtElementTypeComplex64
-	ElementTypeComplex128 ElementType = C.kLiteRtElementTypeComplex128
-	ElementTypeString     ElementType = C.kLiteRtElementTypeTfString
+	ElementTypeNone       ElementType = 0
+	ElementTypeBool       ElementType = 6
+	ElementTypeInt2       ElementType = 20
+	ElementTypeInt4       ElementType = 18
+	ElementTypeInt8       ElementType = 9
+	ElementTypeInt16      ElementType = 7
+	ElementTypeInt32      ElementType = 2
+	ElementTypeInt64      ElementType = 4
+	ElementTypeUInt4      ElementType = 21
+	ElementTypeUInt8      ElementType = 3
+	ElementTypeUInt16     ElementType = 17
+	ElementTypeUInt32     ElementType = 16
+	ElementTypeUInt64     ElementType = 13
+	ElementTypeFloat16    ElementType = 10
+	ElementTypeBFloat16   ElementType = 19
+	ElementTypeFloat32    ElementType = 1
+	ElementTypeFloat64    ElementType = 11
+	ElementTypeComplex64  ElementType = 8
+	ElementTypeComplex128 ElementType = 12
+	ElementTypeString     ElementType = 5
 )
 
 var elementTypeNames = map[ElementType]string{
@@ -110,33 +102,31 @@ func (t TensorType) ByteSize() int {
 	return t.NumElements() * t.ElementType.Size()
 }
 
-func layoutShape(l *C.LiteRtLayout) []int {
-	rank := int(C.litert_layout_rank(l))
-	shape := make([]int, rank)
+func layoutShape(l *cLayout) []int {
+	shape := make([]int, l.rank())
 	for i := range shape {
 		shape[i] = int(l.dimensions[i])
 	}
 	return shape
 }
 
-func tensorTypeFromC(t *C.LiteRtRankedTensorType) TensorType {
+func tensorTypeFromC(t *cRankedTensorType) TensorType {
 	return TensorType{
-		ElementType: ElementType(t.element_type),
+		ElementType: ElementType(t.elementType),
 		Shape:       layoutShape(&t.layout),
 	}
 }
 
-func (t TensorType) toC() (C.LiteRtRankedTensorType, error) {
-	var ct C.LiteRtRankedTensorType
-	if len(t.Shape) > C.LITERT_TENSOR_MAX_RANK {
-		return ct, fmt.Errorf("litert: rank %d exceeds the maximum %d", len(t.Shape), C.LITERT_TENSOR_MAX_RANK)
+func (t TensorType) toC() (cRankedTensorType, error) {
+	var ct cRankedTensorType
+	if len(t.Shape) > maxRank {
+		return ct, fmt.Errorf("litert: rank %d exceeds the maximum %d", len(t.Shape), maxRank)
 	}
-	dims := make([]C.int32_t, C.LITERT_TENSOR_MAX_RANK)
+	ct.elementType = int32(t.ElementType)
+	ct.layout.bits = uint32(len(t.Shape)) // has_strides = 0
 	for i, d := range t.Shape {
-		dims[i] = C.int32_t(d)
+		ct.layout.dimensions[i] = int32(d)
 	}
-	ct.element_type = C.LiteRtElementType(t.ElementType)
-	C.litert_layout_set(&ct.layout, C.int(len(t.Shape)), (*C.int32_t)(unsafe.Pointer(&dims[0])))
 	return ct, nil
 }
 
@@ -146,10 +136,10 @@ type Accelerator int
 // Hardware accelerators. They can be combined with |, e.g.
 // AcceleratorGPU|AcceleratorCPU to fall back to the CPU.
 const (
-	AcceleratorNone Accelerator = C.kLiteRtHwAcceleratorNone
-	AcceleratorCPU  Accelerator = C.kLiteRtHwAcceleratorCpu
-	AcceleratorGPU  Accelerator = C.kLiteRtHwAcceleratorGpu
-	AcceleratorNPU  Accelerator = C.kLiteRtHwAcceleratorNpu
+	AcceleratorNone Accelerator = 0
+	AcceleratorCPU  Accelerator = 1
+	AcceleratorGPU  Accelerator = 2
+	AcceleratorNPU  Accelerator = 4
 )
 
 func (a Accelerator) String() string {
@@ -183,20 +173,20 @@ type BufferType int
 
 // Tensor buffer types.
 const (
-	BufferTypeUnknown          BufferType = C.kLiteRtTensorBufferTypeUnknown
-	BufferTypeHostMemory       BufferType = C.kLiteRtTensorBufferTypeHostMemory
-	BufferTypeAhwb             BufferType = C.kLiteRtTensorBufferTypeAhwb
-	BufferTypeIon              BufferType = C.kLiteRtTensorBufferTypeIon
-	BufferTypeDmaBuf           BufferType = C.kLiteRtTensorBufferTypeDmaBuf
-	BufferTypeFastRpc          BufferType = C.kLiteRtTensorBufferTypeFastRpc
-	BufferTypeGlBuffer         BufferType = C.kLiteRtTensorBufferTypeGlBuffer
-	BufferTypeGlTexture        BufferType = C.kLiteRtTensorBufferTypeGlTexture
-	BufferTypeOpenClBuffer     BufferType = C.kLiteRtTensorBufferTypeOpenClBuffer
-	BufferTypeOpenClBufferFp16 BufferType = C.kLiteRtTensorBufferTypeOpenClBufferFp16
-	BufferTypeWebGpuBuffer     BufferType = C.kLiteRtTensorBufferTypeWebGpuBuffer
-	BufferTypeWebGpuBufferFp16 BufferType = C.kLiteRtTensorBufferTypeWebGpuBufferFp16
-	BufferTypeMetalBuffer      BufferType = C.kLiteRtTensorBufferTypeMetalBuffer
-	BufferTypeMetalBufferFp16  BufferType = C.kLiteRtTensorBufferTypeMetalBufferFp16
-	BufferTypeVulkanBuffer     BufferType = C.kLiteRtTensorBufferTypeVulkanBuffer
-	BufferTypeVulkanBufferFp16 BufferType = C.kLiteRtTensorBufferTypeVulkanBufferFp16
+	BufferTypeUnknown          BufferType = 0
+	BufferTypeHostMemory       BufferType = 1
+	BufferTypeAhwb             BufferType = 2
+	BufferTypeIon              BufferType = 3
+	BufferTypeDmaBuf           BufferType = 4
+	BufferTypeFastRpc          BufferType = 5
+	BufferTypeGlBuffer         BufferType = 6
+	BufferTypeGlTexture        BufferType = 7
+	BufferTypeOpenClBuffer     BufferType = 10
+	BufferTypeOpenClBufferFp16 BufferType = 11
+	BufferTypeWebGpuBuffer     BufferType = 20
+	BufferTypeWebGpuBufferFp16 BufferType = 21
+	BufferTypeMetalBuffer      BufferType = 30
+	BufferTypeMetalBufferFp16  BufferType = 31
+	BufferTypeVulkanBuffer     BufferType = 40
+	BufferTypeVulkanBufferFp16 BufferType = 41
 )

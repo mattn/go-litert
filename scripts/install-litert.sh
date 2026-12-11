@@ -1,5 +1,7 @@
 #!/bin/sh
-# Install the LiteRT C API headers and the prebuilt libLiteRt shared library.
+# Install the prebuilt LiteRT runtime library (libLiteRt) and its C API
+# headers. go-litert only needs the library at run time; the headers are
+# used by the ABI check (go test -tags litert_abicheck).
 #
 # usage: scripts/install-litert.sh [PREFIX]
 #

@@ -1,10 +1,5 @@
 package litert
 
-/*
-#include "litert.go.h"
-*/
-import "C"
-
 import (
 	"fmt"
 	"runtime"
@@ -16,23 +11,30 @@ type LockMode int
 
 // Lock modes.
 const (
-	LockRead      LockMode = C.kLiteRtTensorBufferLockModeRead
-	LockWrite     LockMode = C.kLiteRtTensorBufferLockModeWrite
-	LockReadWrite LockMode = C.kLiteRtTensorBufferLockModeReadWrite
+	LockRead      LockMode = 0
+	LockWrite     LockMode = 1
+	LockReadWrite LockMode = 2
 )
 
 // TensorBuffer is a LiteRtTensorBuffer: the memory holding the data of an
 // input or output tensor. Its memory may live on an accelerator, so access
 // it through Lock/Unlock or the Read/Write helpers.
 type TensorBuffer struct {
-	b   C.LiteRtTensorBuffer
-	env *Environment // keeps the environment alive for finalizers
+	b      uintptr
+	env    *Environment // keeps the environment alive for finalizers
+	packed int          // packed size, which is fixed for the buffer's life
 }
 
-func newTensorBuffer(b C.LiteRtTensorBuffer, env *Environment) *TensorBuffer {
+func newTensorBuffer(b uintptr, env *Environment) (*TensorBuffer, error) {
 	tb := &TensorBuffer{b: b, env: env}
 	runtime.SetFinalizer(tb, (*TensorBuffer).Close)
-	return tb
+	var n uintptr
+	if err := fnGetTensorBufferPackedSize.status(b, uintptr(unsafe.Pointer(&n))); err != nil {
+		tb.Close()
+		return nil, err
+	}
+	tb.packed = int(n)
+	return tb, nil
 }
 
 // NewTensorBuffer allocates a tensor buffer of the given type in memory
@@ -46,28 +48,27 @@ func NewTensorBuffer(env *Environment, bufferType BufferType, t TensorType) (*Te
 	if size == 0 {
 		return nil, fmt.Errorf("litert: cannot compute the byte size of %v", t)
 	}
-	var b C.LiteRtTensorBuffer
-	if err := check("LiteRtCreateManagedTensorBuffer",
-		C.LiteRtCreateManagedTensorBuffer(env.e, C.LiteRtTensorBufferType(bufferType), &ct, C.size_t(size), &b)); err != nil {
+	var b uintptr
+	if err := fnCreateManagedTensorBuffer.status(env.e, uintptr(bufferType), uintptr(unsafe.Pointer(&ct)), uintptr(size), uintptr(unsafe.Pointer(&b))); err != nil {
 		return nil, err
 	}
-	return newTensorBuffer(b, env), nil
+	return newTensorBuffer(b, env)
 }
 
 // Close releases the tensor buffer.
 func (tb *TensorBuffer) Close() {
-	if tb == nil || tb.b == nil {
+	if tb == nil || tb.b == 0 {
 		return
 	}
-	C.LiteRtDestroyTensorBuffer(tb.b)
-	tb.b = nil
+	fnDestroyTensorBuffer.call(tb.b)
+	tb.b = 0
 	runtime.SetFinalizer(tb, nil)
 }
 
 // BufferType returns the kind of memory backing the buffer.
 func (tb *TensorBuffer) BufferType() (BufferType, error) {
-	var t C.LiteRtTensorBufferType
-	if err := check("LiteRtGetTensorBufferType", C.LiteRtGetTensorBufferType(tb.b, &t)); err != nil {
+	var t int32
+	if err := fnGetTensorBufferType.status(tb.b, uintptr(unsafe.Pointer(&t))); err != nil {
 		return 0, err
 	}
 	return BufferType(t), nil
@@ -75,8 +76,8 @@ func (tb *TensorBuffer) BufferType() (BufferType, error) {
 
 // TensorType returns the element type and shape of the tensor.
 func (tb *TensorBuffer) TensorType() (TensorType, error) {
-	var t C.LiteRtRankedTensorType
-	if err := check("LiteRtGetTensorBufferTensorType", C.LiteRtGetTensorBufferTensorType(tb.b, &t)); err != nil {
+	var t cRankedTensorType
+	if err := fnGetTensorBufferTensorType.status(tb.b, uintptr(unsafe.Pointer(&t))); err != nil {
 		return TensorType{}, err
 	}
 	return tensorTypeFromC(&t), nil
@@ -85,8 +86,8 @@ func (tb *TensorBuffer) TensorType() (TensorType, error) {
 // Size returns the size in bytes of the buffer. It may be larger than the
 // packed tensor data because of padding.
 func (tb *TensorBuffer) Size() (int, error) {
-	var n C.size_t
-	if err := check("LiteRtGetTensorBufferSize", C.LiteRtGetTensorBufferSize(tb.b, &n)); err != nil {
+	var n uintptr
+	if err := fnGetTensorBufferSize.status(tb.b, uintptr(unsafe.Pointer(&n))); err != nil {
 		return 0, err
 	}
 	return int(n), nil
@@ -94,8 +95,8 @@ func (tb *TensorBuffer) Size() (int, error) {
 
 // PackedSize returns the size in bytes of the packed tensor data.
 func (tb *TensorBuffer) PackedSize() (int, error) {
-	var n C.size_t
-	if err := check("LiteRtGetTensorBufferPackedSize", C.LiteRtGetTensorBufferPackedSize(tb.b, &n)); err != nil {
+	var n uintptr
+	if err := fnGetTensorBufferPackedSize.status(tb.b, uintptr(unsafe.Pointer(&n))); err != nil {
 		return 0, err
 	}
 	return int(n), nil
@@ -104,12 +105,9 @@ func (tb *TensorBuffer) PackedSize() (int, error) {
 // Lock maps the buffer into host memory and returns it. The slice is only
 // valid until Unlock is called; do not keep it.
 func (tb *TensorBuffer) Lock(mode LockMode) ([]byte, error) {
-	n, err := tb.PackedSize()
-	if err != nil {
-		return nil, err
-	}
+	n := tb.packed
 	var p unsafe.Pointer
-	if err := check("LiteRtLockTensorBuffer", C.LiteRtLockTensorBuffer(tb.b, &p, C.LiteRtTensorBufferLockMode(mode))); err != nil {
+	if err := fnLockTensorBuffer.status(tb.b, uintptr(unsafe.Pointer(&p)), uintptr(mode)); err != nil {
 		return nil, err
 	}
 	return unsafe.Slice((*byte)(p), n), nil
@@ -117,7 +115,7 @@ func (tb *TensorBuffer) Lock(mode LockMode) ([]byte, error) {
 
 // Unlock releases the host mapping obtained with Lock.
 func (tb *TensorBuffer) Unlock() error {
-	return check("LiteRtUnlockTensorBuffer", C.LiteRtUnlockTensorBuffer(tb.b))
+	return fnUnlockTensorBuffer.status(tb.b)
 }
 
 // Bytes returns a copy of the packed tensor data.
@@ -147,7 +145,7 @@ func (tb *TensorBuffer) SetBytes(data []byte) error {
 
 // Clear fills the tensor buffer with zeros.
 func (tb *TensorBuffer) Clear() error {
-	return check("LiteRtClearTensorBuffer", C.LiteRtClearTensorBuffer(tb.b))
+	return fnClearTensorBuffer.status(tb.b)
 }
 
 // Element is a Go type that maps to a tensor element type.

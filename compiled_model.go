@@ -1,10 +1,5 @@
 package litert
 
-/*
-#include "litert.go.h"
-*/
-import "C"
-
 import (
 	"fmt"
 	"runtime"
@@ -15,7 +10,7 @@ import (
 // CompiledModel is a LiteRtCompiledModel: a model compiled for the selected
 // hardware accelerators and ready to run.
 type CompiledModel struct {
-	c     C.LiteRtCompiledModel
+	c     uintptr
 	env   *Environment
 	model *Model
 	sigs  []*Signature
@@ -39,8 +34,8 @@ func NewCompiledModel(env *Environment, model *Model, opts *Options) (*CompiledM
 			return nil, err
 		}
 	}
-	var c C.LiteRtCompiledModel
-	if err := check("LiteRtCreateCompiledModel", C.LiteRtCreateCompiledModel(env.e, model.m, opts.o, &c)); err != nil {
+	var c uintptr
+	if err := fnCreateCompiledModel.status(env.e, model.m, opts.o, uintptr(unsafe.Pointer(&c))); err != nil {
 		return nil, err
 	}
 	cm := &CompiledModel{c: c, env: env, model: model, sigs: sigs}
@@ -50,11 +45,11 @@ func NewCompiledModel(env *Environment, model *Model, opts *Options) (*CompiledM
 
 // Close destroys the compiled model.
 func (cm *CompiledModel) Close() {
-	if cm == nil || cm.c == nil {
+	if cm == nil || cm.c == 0 {
 		return
 	}
-	C.LiteRtDestroyCompiledModel(cm.c)
-	cm.c = nil
+	fnDestroyCompiledModel.call(cm.c)
+	cm.c = 0
 	runtime.SetFinalizer(cm, nil)
 }
 
@@ -91,9 +86,8 @@ func (cm *CompiledModel) InputTensorType(signature, input int) (TensorType, erro
 	if input < 0 || input >= len(sig.Inputs) {
 		return TensorType{}, &Error{Op: "InputTensorType", Status: StatusErrorIndexOOB}
 	}
-	var l C.LiteRtLayout
-	if err := check("LiteRtGetCompiledModelInputTensorLayout",
-		C.LiteRtGetCompiledModelInputTensorLayout(cm.c, C.LiteRtParamIndex(signature), C.LiteRtParamIndex(input), &l)); err != nil {
+	var l cLayout
+	if err := fnGetCMInputTensorLayout.status(cm.c, uintptr(signature), uintptr(input), uintptr(unsafe.Pointer(&l))); err != nil {
 		return TensorType{}, err
 	}
 	return TensorType{ElementType: sig.Inputs[input].Type.ElementType, Shape: layoutShape(&l)}, nil
@@ -111,13 +105,10 @@ func (cm *CompiledModel) OutputTensorTypes(signature int, update bool) ([]Tensor
 	if n == 0 {
 		return nil, nil
 	}
-	layouts := (*C.LiteRtLayout)(C.calloc(C.size_t(n), C.size_t(unsafe.Sizeof(C.LiteRtLayout{}))))
-	defer C.free(unsafe.Pointer(layouts))
-	if err := check("LiteRtGetCompiledModelOutputTensorLayouts",
-		C.LiteRtGetCompiledModelOutputTensorLayouts(cm.c, C.LiteRtParamIndex(signature), C.size_t(n), layouts, C.bool(update))); err != nil {
+	ls := make([]cLayout, n)
+	if err := fnGetCMOutputTensorLayouts.status(cm.c, uintptr(signature), uintptr(n), uintptr(unsafe.Pointer(&ls[0])), cbool(update)); err != nil {
 		return nil, err
 	}
-	ls := unsafe.Slice(layouts, n)
 	types := make([]TensorType, n)
 	for i := range types {
 		types[i] = TensorType{ElementType: sig.Outputs[i].Type.ElementType, Shape: layoutShape(&ls[i])}
@@ -131,12 +122,11 @@ func (cm *CompiledModel) ResizeInputTensor(signature, input int, shape []int) er
 	if len(shape) == 0 {
 		return &Error{Op: "LiteRtCompiledModelResizeInputTensor", Status: StatusErrorInvalidArgument}
 	}
-	dims := make([]C.int, len(shape))
+	dims := make([]int32, len(shape))
 	for i, d := range shape {
-		dims[i] = C.int(d)
+		dims[i] = int32(d)
 	}
-	return check("LiteRtCompiledModelResizeInputTensorNonStrict",
-		C.LiteRtCompiledModelResizeInputTensorNonStrict(cm.c, C.LiteRtParamIndex(signature), C.LiteRtParamIndex(input), &dims[0], C.size_t(len(dims))))
+	return fnCMResizeInputTensor.status(cm.c, uintptr(signature), uintptr(input), uintptr(unsafe.Pointer(&dims[0])), uintptr(len(dims)))
 }
 
 // CreateInputBuffer creates a buffer suitable for the input'th input of the
@@ -146,9 +136,8 @@ func (cm *CompiledModel) CreateInputBuffer(signature, input int) (*TensorBuffer,
 	if err != nil {
 		return nil, err
 	}
-	var req C.LiteRtTensorBufferRequirements
-	if err := check("LiteRtGetCompiledModelInputBufferRequirements",
-		C.LiteRtGetCompiledModelInputBufferRequirements(cm.c, C.LiteRtParamIndex(signature), C.LiteRtParamIndex(input), &req)); err != nil {
+	var req uintptr
+	if err := fnGetCMInputBufferReqs.status(cm.c, uintptr(signature), uintptr(input), uintptr(unsafe.Pointer(&req))); err != nil {
 		return nil, err
 	}
 	return cm.createBuffer(t, req)
@@ -164,9 +153,8 @@ func (cm *CompiledModel) CreateOutputBuffer(signature, output int) (*TensorBuffe
 	if output < 0 || output >= len(types) {
 		return nil, &Error{Op: "CreateOutputBuffer", Status: StatusErrorIndexOOB}
 	}
-	var req C.LiteRtTensorBufferRequirements
-	if err := check("LiteRtGetCompiledModelOutputBufferRequirements",
-		C.LiteRtGetCompiledModelOutputBufferRequirements(cm.c, C.LiteRtParamIndex(signature), C.LiteRtParamIndex(output), &req)); err != nil {
+	var req uintptr
+	if err := fnGetCMOutputBufferReqs.status(cm.c, uintptr(signature), uintptr(output), uintptr(unsafe.Pointer(&req))); err != nil {
 		return nil, err
 	}
 	return cm.createBuffer(types[output], req)
@@ -174,17 +162,16 @@ func (cm *CompiledModel) CreateOutputBuffer(signature, output int) (*TensorBuffe
 
 // The requirements are owned by the compiled model, so they are not
 // destroyed here.
-func (cm *CompiledModel) createBuffer(t TensorType, req C.LiteRtTensorBufferRequirements) (*TensorBuffer, error) {
+func (cm *CompiledModel) createBuffer(t TensorType, req uintptr) (*TensorBuffer, error) {
 	ct, err := t.toC()
 	if err != nil {
 		return nil, err
 	}
-	var b C.LiteRtTensorBuffer
-	if err := check("LiteRtCreateManagedTensorBufferFromRequirements",
-		C.LiteRtCreateManagedTensorBufferFromRequirements(cm.env.e, &ct, req, &b)); err != nil {
+	var b uintptr
+	if err := fnCreateManagedTBFromReqs.status(cm.env.e, uintptr(unsafe.Pointer(&ct)), req, uintptr(unsafe.Pointer(&b))); err != nil {
 		return nil, err
 	}
-	return newTensorBuffer(b, cm.env), nil
+	return newTensorBuffer(b, cm.env)
 }
 
 // CreateInputBuffers creates buffers for all inputs of the signature.
@@ -228,14 +215,15 @@ func closeBuffers(bufs []*TensorBuffer) {
 // Run runs the signature synchronously with the given buffers, in the order
 // of Signature.Inputs and Signature.Outputs.
 func (cm *CompiledModel) Run(signature int, inputs, outputs []*TensorBuffer) error {
-	// The handles are C pointers, so Go memory holding them may be passed
-	// to C. A fixed array avoids allocating for the common case.
-	var arr [16]C.LiteRtTensorBuffer
-	var handles []C.LiteRtTensorBuffer
-	if n := len(inputs) + len(outputs); n <= len(arr) {
+	// One spare slot keeps &handles[len(inputs)] valid when there are no
+	// outputs; the runtime does not read it then.
+	n := len(inputs) + len(outputs) + 1
+	var arr [16]uintptr
+	var handles []uintptr
+	if n <= len(arr) {
 		handles = arr[:n]
 	} else {
-		handles = make([]C.LiteRtTensorBuffer, n)
+		handles = make([]uintptr, n)
 	}
 	for i, b := range inputs {
 		handles[i] = b.b
@@ -243,15 +231,9 @@ func (cm *CompiledModel) Run(signature int, inputs, outputs []*TensorBuffer) err
 	for i, b := range outputs {
 		handles[len(inputs)+i] = b.b
 	}
-	var in, out *C.LiteRtTensorBuffer
-	if len(inputs) > 0 {
-		in = &handles[0]
-	}
-	if len(outputs) > 0 {
-		out = &handles[len(inputs)]
-	}
-	err := check("LiteRtRunCompiledModel",
-		C.LiteRtRunCompiledModel(cm.c, C.LiteRtParamIndex(signature), C.size_t(len(inputs)), in, C.size_t(len(outputs)), out))
+	err := fnRunCompiledModel.status(cm.c, uintptr(signature),
+		uintptr(len(inputs)), uintptr(unsafe.Pointer(&handles[0])),
+		uintptr(len(outputs)), uintptr(unsafe.Pointer(&handles[len(inputs)])))
 	runtime.KeepAlive(inputs)
 	runtime.KeepAlive(outputs)
 	return err
@@ -281,18 +263,17 @@ func (cm *CompiledModel) RunByName(signature int, inputs, outputs map[string]*Te
 // IsFullyAccelerated reports whether every op of the model runs on the
 // selected accelerators.
 func (cm *CompiledModel) IsFullyAccelerated() (bool, error) {
-	var b C.bool
-	if err := check("LiteRtCompiledModelIsFullyAccelerated", C.LiteRtCompiledModelIsFullyAccelerated(cm.c, &b)); err != nil {
+	var b bool
+	if err := fnCMIsFullyAccelerated.status(cm.c, uintptr(unsafe.Pointer(&b))); err != nil {
 		return false, err
 	}
-	return bool(b), nil
+	return b, nil
 }
 
 // LastInferenceDuration returns the duration of the last Run.
 func (cm *CompiledModel) LastInferenceDuration() (time.Duration, error) {
-	var ns C.int64_t
-	if err := check("LiteRtGetCompiledModelLastInferenceDuration",
-		C.LiteRtGetCompiledModelLastInferenceDuration(C.LiteRtCompiledModelConst(cm.c), &ns)); err != nil {
+	var ns int64
+	if err := fnGetCMLastInferenceDuration.status(cm.c, uintptr(unsafe.Pointer(&ns))); err != nil {
 		return 0, err
 	}
 	return time.Duration(ns), nil
