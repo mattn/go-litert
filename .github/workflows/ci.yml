@@ -99,6 +99,9 @@ jobs:
           cd _example/sin
           go run . > /dev/null
 
+      - name: Run benchmarks once
+        run: go test -run '^$' -bench . -benchtime=1x ./...
+
       - name: Test with the race detector
         if: runner.os == 'Linux'
         env:

@@ -61,6 +61,32 @@ Tensor buffers may live in accelerator memory. Access them with
 
 See [`_example`](_example) for complete programs.
 
+## Benchmarks
+
+`bench_test.go` measures `CompiledModel.Run` on the CPU with 1 and 4
+threads, with (`io`) and without (`run`) copying the input and output on
+each run. It always uses the small XOR model in `testdata`, the MobileNet
+model of `_example/label_image` once it is downloaded, and any models listed
+in `LITERT_BENCH_MODELS`:
+
+```
+$ go test -run '^$' -bench . -benchmem
+$ LITERT_BENCH_MODELS=/path/to/a.tflite:/path/to/b.tflite go test -run '^$' -bench .
+```
+
+On an AMD Ryzen 7 7735HS (Linux, LiteRT nightly 2026-12-11):
+
+| model | threads | time per run |
+|---|---|---|
+| XOR (tiny) | 1 | 0.99 µs |
+| MobileNet v1 224 uint8 | 1 | 11.8 ms |
+| MobileNet v1 224 uint8 | 4 | 3.8 ms |
+| MobileNet v2 224 float32 | 1 | 6.9 ms |
+| MobileNet v2 224 float32 | 4 | 2.6 ms |
+
+For the XOR model about 0.7 µs of the time is spent in the runtime itself
+and the rest in the binding.
+
 ## Installation
 
 ```
