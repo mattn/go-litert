@@ -146,18 +146,40 @@ func (cm *CompiledModel) CreateInputBuffer(signature, input int) (*TensorBuffer,
 // CreateOutputBuffer creates a buffer suitable for the output'th output of
 // the signature on the accelerator the model was compiled for.
 func (cm *CompiledModel) CreateOutputBuffer(signature, output int) (*TensorBuffer, error) {
-	types, err := cm.OutputTensorTypes(signature, false)
+	sig, err := cm.Signature(signature)
 	if err != nil {
 		return nil, err
 	}
-	if output < 0 || output >= len(types) {
+	if output < 0 || output >= len(sig.Outputs) {
 		return nil, &Error{Op: "CreateOutputBuffer", Status: StatusErrorIndexOOB}
+	}
+	// Outputs without a static shape in the model, such as those of
+	// TFLite_Detection_PostProcess, only get one once the runtime prepares
+	// the ops, so ask it to update the allocation first. The requirements
+	// must be read after that.
+	types, err := cm.OutputTensorTypes(signature, needsShapeUpdate(sig.Outputs[output].Type.Shape))
+	if err != nil {
+		return nil, err
 	}
 	var req uintptr
 	if err := fnGetCMOutputBufferReqs.status(cm.c, uintptr(signature), uintptr(output), uintptr(unsafe.Pointer(&req))); err != nil {
 		return nil, err
 	}
 	return cm.createBuffer(types[output], req)
+}
+
+// needsShapeUpdate reports whether a shape from the model is not static:
+// rank 0 (no shape recorded) or with dynamic dimensions.
+func needsShapeUpdate(shape []int) bool {
+	if len(shape) == 0 {
+		return true
+	}
+	for _, d := range shape {
+		if d < 0 {
+			return true
+		}
+	}
+	return false
 }
 
 // The requirements are owned by the compiled model, so they are not
