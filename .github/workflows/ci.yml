@@ -1,0 +1,141 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  # A dated nightly archive, so that runs are reproducible and cacheable.
+  LITERT_PREBUILTS_URL: https://storage.googleapis.com/litert/binaries/nightly/archive/litert_prebuilts_20261210.zip
+
+jobs:
+  runtime:
+    name: Fetch LiteRT runtime
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - id: cache
+        uses: actions/cache@v4
+        with:
+          path: litert
+          key: litert-${{ env.LITERT_PREBUILTS_URL }}-${{ hashFiles('scripts/install-litert.sh') }}
+
+      - name: Install libraries and headers
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/litert_prebuilts.zip" "$LITERT_PREBUILTS_URL"
+          for arch in linux_x86_64 linux_arm64 macos_arm64 windows_x86_64; do
+            LITERT_ZIP="$RUNNER_TEMP/litert_prebuilts.zip" LITERT_ARCH=$arch \
+              sh scripts/install-litert.sh "litert/$arch"
+          done
+          rm "$RUNNER_TEMP/litert_prebuilts.zip"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: litert
+          path: litert
+          retention-days: 1
+
+  test:
+    name: Test (${{ matrix.os }})
+    needs: runtime
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            arch: linux_x86_64
+            lib: libLiteRt.so
+          - os: ubuntu-24.04-arm
+            arch: linux_arm64
+            lib: libLiteRt.so
+          - os: macos-latest
+            arch: macos_arm64
+            lib: libLiteRt.dylib
+          - os: windows-latest
+            arch: windows_x86_64
+            lib: libLiteRt.dll
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    env:
+      CGO_ENABLED: "0"
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: litert
+          path: litert
+
+      - name: Set LITERT_LIBRARY
+        run: |
+          lib="$PWD/litert/${{ matrix.arch }}/lib/${{ matrix.lib }}"
+          if [ "$RUNNER_OS" = Windows ]; then lib=$(cygpath -w "$lib"); fi
+          echo "LITERT_LIBRARY=$lib" >> "$GITHUB_ENV"
+
+      - run: go vet ./...
+
+      - run: go test -v -count=1 ./...
+
+      - name: Run examples
+        run: |
+          cd _example/sin
+          go run . > /dev/null
+
+      - name: Test with the race detector
+        if: runner.os == 'Linux'
+        env:
+          CGO_ENABLED: "1"
+        run: go test -race -count=1 ./...
+
+  check:
+    name: Lint, ABI and cross builds
+    needs: runtime
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          # The minimum version supported by go.mod.
+          go-version-file: go.mod
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: litert
+          path: litert
+
+      - name: gofmt
+        run: |
+          out=$(gofmt -l .)
+          if [ -n "$out" ]; then
+            echo "$out"
+            exit 1
+          fi
+
+      - name: Check the ABI against the LiteRT headers
+        env:
+          CGO_CFLAGS: -I${{ github.workspace }}/litert/linux_x86_64/include
+          LITERT_LIBRARY: ${{ github.workspace }}/litert/linux_x86_64/lib/libLiteRt.so
+        run: go test -v -tags litert_abicheck -run ABI .
+
+      - name: Cross builds without cgo
+        env:
+          CGO_ENABLED: "0"
+        run: |
+          for target in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64 windows/arm64; do
+            echo "== $target"
+            GOOS=${target%/*} GOARCH=${target#*/} go build ./... ./_example/sin ./_example/label_image
+          done

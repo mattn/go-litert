@@ -1,5 +1,7 @@
 # go-litert
 
+[![CI](https://github.com/mattn/go-litert/actions/workflows/ci.yml/badge.svg)](https://github.com/mattn/go-litert/actions/workflows/ci.yml)
+
 Go binding for [LiteRT](https://github.com/google-ai-edge/LiteRT), the
 successor of TensorFlow Lite.
 
